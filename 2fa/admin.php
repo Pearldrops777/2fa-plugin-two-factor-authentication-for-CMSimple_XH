@@ -27,9 +27,10 @@ if (function_exists('XH_registerPluginMenuItem')) {
 }
 
 if (function_exists('XH_wantsPluginAdministration') && XH_wantsPluginAdministration('2fa')) {
-    $o .= print_plugin_admin('off');
+    $o .= print_plugin_admin('on');
     switch ((string) $admin) {
         case '':
+        case 'plugin_main':
             $o .= twofa_admin_view();
             break;
         default:
@@ -39,11 +40,10 @@ if (function_exists('XH_wantsPluginAdministration') && XH_wantsPluginAdministrat
 }
 
 /**
- * Checks the whole plugin folder for access protection:
+ * Checks access protection:
  * - web access to the plugin folder (no directory listing) and to data/ and data/twofa.php,
- * - no file or folder in plugins/2fa is writable by other users,
- * - the secret file is not readable by other users,
- * - PHP can write to data/.
+ * - the web server can read the plugin files,
+ * - the web server can write to data/ and read and write twofa.php.
  *
  * @return list<array{0: bool|null, 1: string}> true = OK, false = problem, null = not tested
  */
@@ -56,30 +56,33 @@ function twofa_access_check(): array
     $base = twofa_site_base() . '/plugins/2fa/';
 
     // Web access: data/ and data/twofa.php must not be served.
+    // 403 or 404 means blocked. Secret data in the response means exposed.
+    // Anything else (no answer, redirect, host challenge page) proves nothing either way.
     foreach (['data/', 'data/twofa.php'] as $rel) {
         $label = 'plugins/2fa/' . $rel;
-        $status = twofa_http_get($base . $rel)['status'];
-        if ($status === 0) {
-            $results[] = [null, str_replace('{path}', $label, twofa_tx(
-                'access_web_unknown',
-                'Web access to {path} could not be tested from the server. Check in a browser that it cannot be opened.'
-            ))];
-        } elseif ($status === 403 || $status === 404) {
+        $response = twofa_http_get($base . $rel);
+        $status = $response['status'];
+        if ($status === 403 || $status === 404) {
             $results[] = [true, str_replace(['{path}', '{status}'], [$label, (string) $status], twofa_tx(
                 'access_web_ok',
                 'Web access to {path} is blocked (HTTP {status}).'
             ))];
-        } else {
+        } elseif (strpos($response['body'], "'secret'") !== false || strpos($response['body'], "'backup_hashes'") !== false) {
             $results[] = [false, str_replace(['{path}', '{status}'], [$label, (string) $status], twofa_tx(
                 'access_web_fail',
                 '{path} is reachable over the web (HTTP {status}). Block web access to it, see addendum.txt.'
+            ))];
+        } else {
+            $results[] = [null, str_replace('{path}', $label, twofa_tx(
+                'access_web_unknown',
+                'Web access to {path} could not be tested from the server. Check in a browser that it cannot be opened.'
             ))];
         }
     }
 
     // Web access: the plugin folder itself must not show a directory listing.
     $folder = twofa_http_get($base);
-    if ($folder['status'] === 0) {
+    if ($folder['status'] === 0 || twofa_is_challenge($folder['body'])) {
         $results[] = [null, twofa_tx(
             'access_listing_unknown',
             'The plugin folder could not be checked for a directory listing from the server. Check in a browser that plugins/2fa/ shows no file list.'
@@ -96,69 +99,35 @@ function twofa_access_check(): array
         )];
     }
 
-    // Whole plugin folder: nothing may be writable by other users.
-    $problems = [];
-    $count = 0;
-    try {
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($pluginDir, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::SELF_FIRST
-        );
-        foreach ($iterator as $path => $unused) {
-            $count++;
-            if (fileperms($path) & 0002) {
-                $rel = 'plugins/2fa/' . str_replace('\\', '/', substr($path, strlen($pluginDir) + 1));
-                $problems[] = [false, str_replace('{path}', $rel, twofa_tx(
-                    'access_world_writable',
-                    '{path} is writable by other users. Remove write access for others, see addendum.txt.'
-                ))];
-            }
-        }
-    } catch (UnexpectedValueException $e) {
-        $problems[] = [null, twofa_tx('access_folder_unreadable', 'The plugin folder could not be read, so its files were not checked.')];
-    }
-    if (empty($problems)) {
-        $results[] = [true, str_replace('{count}', (string) $count, twofa_tx(
-            'access_folder_ok',
-            'Checked {count} files and folders in plugins/2fa. None are writable by other users.'
-        ))];
-    } else {
-        $results[] = [false, str_replace(['{count}', '{problems}'], [(string) $count, (string) count($problems)], twofa_tx(
-            'access_folder_fail',
-            'Checked {count} files and folders in plugins/2fa. {problems} problem(s) found, listed below.'
-        ))];
-        $results = array_merge($results, $problems);
-    }
+    // The web server must be able to read the plugin files.
+    $readable = is_readable($pluginDir . '/index.php')
+        && is_readable($pluginDir . '/admin.php')
+        && is_readable($pluginDir . '/languages');
+    $results[] = [$readable, twofa_tx(
+        $readable ? 'access_read_ok' : 'access_read_fail',
+        $readable ? 'The web server can read the plugin files.'
+            : 'The web server cannot read all plugin files. See addendum.txt.'
+    )];
 
-    // Secret file and data folder: other users must not be able to read them.
-    if (is_dir($dir)) {
-        $ok = (fileperms($dir) & 0007) === 0;
-        $results[] = [$ok, twofa_tx(
-            $ok ? 'access_perm_dir_ok' : 'access_perm_dir_fail',
-            $ok ? 'The data/ folder is not accessible to other users on the server.'
-                : 'The data/ folder is accessible to other users. Set its mode to 700, see addendum.txt.'
-        )];
-    } else {
-        $results[] = [null, twofa_tx('access_no_dir', 'The data/ folder does not exist yet. It is created during setup.')];
-    }
-    if (is_file($file)) {
-        $ok = (fileperms($file) & 0077) === 0;
-        $results[] = [$ok, twofa_tx(
-            $ok ? 'access_perm_file_ok' : 'access_perm_file_fail',
-            $ok ? 'twofa.php is accessible only to its owner.'
-                : 'twofa.php is accessible to other users. Set its mode to 600, see addendum.txt.'
-        )];
-    } else {
-        $results[] = [null, twofa_tx('access_no_file', 'twofa.php does not exist yet. It is created during setup.')];
-    }
-
-    // PHP must be able to save the secret and the rate-limit state.
+    // The web server must be able to write the secret and the rate-limit state.
     if (is_dir($dir)) {
         $writable = is_writable($dir);
         $results[] = [$writable, twofa_tx(
             $writable ? 'access_write_ok' : 'access_write_fail',
             $writable ? 'PHP can write to data/.' : 'PHP cannot write to data/. See addendum.txt.'
         )];
+    } else {
+        $results[] = [null, twofa_tx('access_no_dir', 'The data/ folder does not exist yet. It is created during setup.')];
+    }
+    if (is_file($file)) {
+        $ok = is_readable($file) && is_writable($file);
+        $results[] = [$ok, twofa_tx(
+            $ok ? 'access_file_ok' : 'access_file_fail',
+            $ok ? 'PHP can read and write twofa.php.'
+                : 'PHP cannot read and write twofa.php. See addendum.txt.'
+        )];
+    } else {
+        $results[] = [null, twofa_tx('access_no_file', 'twofa.php does not exist yet. It is created during setup.')];
     }
 
     return $results;
@@ -167,6 +136,23 @@ function twofa_access_check(): array
 /** HTTP status and body of a URL on this site (status 0 if it could not be requested). */
 function twofa_http_get(string $url): array
 {
+    if (extension_loaded('curl')) {
+        // Same options as XH_isAccessProtected() in CMSimple_XH, but the body is kept
+        // so that secret data in the response can be detected.
+        $curl = curl_init($url);
+        curl_setopt($curl, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($curl, CURLOPT_TIMEOUT, 5);
+        curl_setopt($curl, CURLOPT_FOLLOWLOCATION, 1);
+        curl_setopt($curl, CURLOPT_MAXREDIRS, 1);
+        $body = curl_exec($curl);
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        curl_close($curl);
+        return [
+            'status' => $body === false ? 0 : $status,
+            'body' => is_string($body) ? $body : '',
+        ];
+    }
+
     $ctx = stream_context_create(['http' => ['timeout' => 5, 'ignore_errors' => true]]);
     $body = @file_get_contents($url, false, $ctx);
     $status = 0;
@@ -176,9 +162,21 @@ function twofa_http_get(string $url): array
     return ['status' => $status, 'body' => is_string($body) ? $body : ''];
 }
 
+/** True if a response is a host's JavaScript challenge page rather than the requested content. */
+function twofa_is_challenge(string $body): bool
+{
+    return strpos($body, 'aes.js') !== false
+        || strpos($body, '__test=') !== false
+        || stripos($body, 'requires Javascript') !== false;
+}
+
 /** Base URL of this CMSimple_XH site, e.g. https://example.com. */
 function twofa_site_base(): string
 {
+    // CMSIMPLE_URL is the address CMSimple_XH itself uses, so it has the right scheme and host.
+    if (defined('CMSIMPLE_URL')) {
+        return rtrim(preg_replace('/index\.php$/', '', CMSIMPLE_URL), '/');
+    }
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $base = rtrim(dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
     return $scheme . '://' . (string) ($_SERVER['HTTP_HOST'] ?? 'localhost') . $base;
@@ -206,6 +204,67 @@ function twofa_access_html($check, string $actionUrl, string $csrfField): string
         . '<button type="submit">' . XH_hsc(twofa_tx('access_btn', 'Run check')) . '</button></form>';
     $html .= '</div><hr>';
     return $html;
+}
+
+/**
+ * Renders the 2FA version and the system checks as a plain list, like the access check.
+ * The texts come from twofa_tx(), which falls back to English if a language key is missing.
+ */
+function twofa_info(): string
+{
+    global $pth;
+
+    $pluginVersion = '1.0.10';
+    $phpVersion = '7.1.0';
+    $xhVersion = '1.8';
+
+    $items = [];
+    $items[] = [
+        version_compare(PHP_VERSION, $phpVersion) >= 0,
+        str_replace('%s', $phpVersion, twofa_tx('syscheck_phpversion', 'PHP version %s or later is required. Tested on PHP 8.3.6.')),
+    ];
+    $items[] = [
+        version_compare(CMSIMPLE_XH_VERSION, "CMSimple_XH $xhVersion") >= 0,
+        str_replace('%s', $xhVersion, twofa_tx('syscheck_xhversion', 'CMSimple_XH version %s or later is required.')),
+    ];
+
+    foreach (['data', 'languages'] as $folder) {
+        $folder = $pth['folder']['plugins'] . '2fa/' . $folder;
+        $items[] = [
+            is_writable($folder),
+            str_replace('%s', $folder, twofa_tx('syscheck_writable', 'Writable: %s')),
+        ];
+    }
+
+    $file = $pth['file']['plugin_language'];
+    $items[] = [
+        is_writable($file),
+        str_replace('%s', $file, twofa_tx('syscheck_writable', 'Writable: %s')),
+    ];
+
+    $file = $pth['folder']['plugins'] . '2fa/data/' . 'twofa.php';
+    if (is_readable($file)) {
+        $items[] = [
+            is_writable($file),
+            str_replace('%s', $file, twofa_tx('syscheck_writable', 'Writable: %s')),
+        ];
+        $items[] = [
+            (bool) XH_isAccessProtected($file),
+            str_replace('%s', $file, twofa_tx('syscheck_access_protection', 'Web access protection: %s')),
+        ];
+    }
+
+    $o = '<p><strong>' . XH_hsc(str_replace('%s', $pluginVersion, twofa_tx('syscheck_plugin_version', '2FA Version: %s'))) . '</strong></p>';
+    $o .= '<p>' . XH_hsc(str_replace('%s', PHP_VERSION, twofa_tx('syscheck_php_installed', 'Installed: PHP %s'))) . '</p>';
+    $o .= '<p>' . XH_hsc(str_replace('%s', CMSIMPLE_XH_VERSION, twofa_tx('syscheck_xh_installed', 'Installed: %s'))) . '</p>';
+    $o .= '<ul>';
+    foreach ($items as [$ok, $text]) {
+        $mark = $ok ? '&#10004;' : '&#10008;';
+        $o .= '<li>' . $mark . ' ' . XH_hsc($text) . '</li>';
+    }
+    $o .= '</ul>';
+
+    return $o;
 }
 
 /**
@@ -362,6 +421,8 @@ function twofa_admin_view(): string
     if ($message !== '') {
         $out .= '<p class="xh_success"><b>' . XH_hsc($message) . '</b></p>';
     }
+
+    $out .= twofa_info();
 
     if (!empty($newCodes)) {
         $out .= '<div class="xh_warning" style="padding:1em;margin:1em 0;">';

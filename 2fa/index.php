@@ -129,7 +129,11 @@ function twofa_new_secret(): string
 /** otpauth:// URI for the authenticator app (QR code content). */
 function twofa_otpauth(string $secret): string
 {
-    $host = (string) ($_SERVER['HTTP_HOST'] ?? 'CMSimple');
+    // Prefer the site's own host (CMSIMPLE_URL); HTTP_HOST is only a fallback.
+    $host = defined('CMSIMPLE_URL') ? (string) parse_url(CMSIMPLE_URL, PHP_URL_HOST) : '';
+    if ($host === '') {
+        $host = (string) ($_SERVER['HTTP_HOST'] ?? 'CMSimple');
+    }
     $label = rawurlencode('CMSimple admin @ ' . $host);
     return 'otpauth://totp/' . $label . '?secret=' . $secret
         . '&issuer=' . rawurlencode($host) . '&algorithm=SHA1&digits=6&period=30';
@@ -260,6 +264,7 @@ function twofa_challenge(): void
                 if (twofa_save($data)) {
                     session_regenerate_id(true);
                     $_SESSION['twofa_ok'] = true;
+                    unset($_SESSION['twofa_pending']);
                     header('Location: ' . $safeUri, true, 303);
                     exit;
                 }
