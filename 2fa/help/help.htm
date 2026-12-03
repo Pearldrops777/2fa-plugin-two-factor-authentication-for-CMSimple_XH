@@ -100,6 +100,7 @@
     <li><a href="#login">Logging in</a></li>
     <li><a href="#manage">Managing 2FA</a></li>
     <li><a href="#access">Checking access protection</a></li>
+    <li><a href="#system">System checks</a></li>
     <li><a href="#trouble">Troubleshooting</a></li>
     <li><a href="#security">Security notes</a></li>
     <li><a href="#files">Files</a></li>
@@ -115,7 +116,7 @@
   <li><b>Replay and brute-force protection:</b> each code can be used only once. Five wrong codes lock verification for 15 minutes.</li>
   <li><b>Backup codes:</b> each works once in place of the app code, for example if you lose your phone. Only their hashes are stored on the server.</li>
   <li><b>Backend management:</b> view the number of remaining backup codes, generate a new set, or reset the 2FA secret.</li>
-  <li><b>Access protection check (<code>Plugins &rarr; Check for Access Protection</code>):</b> Checks the whole plugin folder for files that other users can write to, and tests whether <code>data/</code>, <code>data/twofa.php</code> are blocked from web access. It also reports file permissions and whether PHP can write to <code>data/</code>.</li>
+  <li><b>Access protection check (<code>Plugins &rarr; Check for Access Protection</code>):</b> Tests whether <code>data/</code> and <code>data/twofa.php</code> are blocked from web access and whether the plugin folder shows no directory listing. It also checks that the web server can read the plugin files, write to <code>data/</code>, and read and write <code>twofa.php</code>. The page also lists the 2FA version and the system checks (PHP and CMSimple_XH versions, writable folders, and web access protection of <code>twofa.php</code>).</li>
   <li><b>Languages:</b> English, Dutch, and German, editable under <b>Plugins &rarr; 2fa &rarr; Language</b>.</li>
   <li><b>Visitors:</b> visitors who are not logged in see no change.</li>
 </ul>
@@ -124,7 +125,8 @@
 <h2 id="requirements">Requirements</h2>
 <ul>
   <li>CMSimple_XH 1.8. Test on a staging copy before deploying to a live site.</li>
-  <li>PHP 7.1 or newer, with <code>hash_hmac</code>, <code>random_bytes</code>, and <code>intdiv</code>.</li>
+  <li>PHP 7.1 or newer, with <code>hash_hmac</code>, <code>random_bytes</code>, and <code>intdiv</code> enabled. The code uses no newer language features, but only PHP 8.3.6 has been tested.</li>
+  <li>The <code>curl</code> extension is recommended for the access check. Without it, the check uses <code>file_get_contents</code>.</li>
   <li>Apache, or Nginx (see <code>addendum.txt</code>).</li>
   <li>A phone with Google Authenticator, or another TOTP app such as Aegis, FreeOTP, or Microsoft Authenticator.</li>
 </ul>
@@ -175,7 +177,17 @@
   <li>Read the results. A check mark means the item is OK. A cross means it needs fixing. A question mark means the check could not be run from the server.</li>
   <li>Fix any problems using <code>addendum.txt</code>, then select <b>Run check</b> to test again.</li>
 </ol>
-<p class="small">The web-access tests only work on a live site. Run them on the site itself, not on a local copy.</p>
+<p class="small">The web-access tests only work on a live site. Run them on the site itself, not on a local copy. They request the address set by CMSimple_XH (<code>CMSIMPLE_URL</code>) with curl, like CMSimple_XH's own protection check.</p>
+<p>Some hosts answer server-side requests with a JavaScript challenge page instead of the real response. The check then shows a question mark for <code>data/</code> and <code>data/twofa.php</code>. Confirm in a browser that both show <b>403 Forbidden</b>. The check fails only if the response contains the secret data.</p>
+
+<h2 id="system">System checks</h2>
+<p>The top of <b>Plugins &rarr; 2fa</b> shows the 2FA version, the installed PHP and CMSimple_XH versions, and the system checks:</p>
+<ul>
+  <li><b>PHP version and CMSimple_XH version:</b> a check mark means the server meets the minimum (PHP 7.1.0, CMSimple_XH 1.8).</li>
+  <li><b>Writable:</b> a check mark means PHP can write to <code>data/</code>, <code>languages/</code>, the plugin's language file and <code>data/twofa.php</code>. <code>twofa.php</code> is listed only after setup.</li>
+  <li><b>Web access protection of <code>twofa.php</code>:</b> reported by CMSimple_XH. A cross means the file is not protected from web access. See <code>addendum.txt</code>.</li>
+</ul>
+<p>A cross on any line means it needs fixing. Use <code>addendum.txt</code>, then reload the page.</p>
 
 <h2 id="trouble">Troubleshooting</h2>
 <table>
@@ -253,10 +265,34 @@
 </table>
 
 <h2 id="changelog">Changelog</h2>
+<h3>1.0.10</h3>
+<ul>
+  <li>The CSRF check and token that 1.0.9 added to the code prompt are removed. On some setups they rejected valid codes with &quot;Invalid CSRF token!&quot;. The code prompt works as in 1.0.8 again.</li>
+  <li><code>version.nfo</code> and the version shown on <b>Plugins &rarr; 2fa</b> are updated to 1.0.10.</li>
+</ul>
+<h3>1.0.9</h3>
+<ul>
+  <li>The code prompt after the admin password login checks CMSimple_XH's CSRF token. A cross-site request can no longer fill up the failed-attempt counter and lock out the admin.</li>
+  <li>The QR code label and issuer use the site host from <code>CMSIMPLE_URL</code>, with <code>HTTP_HOST</code> as the fallback, as the backend already does.</li>
+  <li>A successful code check clears any unfinished setup secret (<code>twofa_pending</code>) from the session.</li>
+  <li>The PHP requirement is stated as 7.1 or newer, the lowest version the code needs. The plugin has been tested on PHP 8.3.6.</li>
+  <li><code>version.nfo</code> and the version shown on <b>Plugins &rarr; 2fa</b> are updated to 1.0.9.</li>
+</ul>
+<h3>1.0.8</h3>
+<ul>
+  <li>The access check requests <code>data/</code> and <code>data/twofa.php</code> with curl, like CMSimple_XH's own protection check (<code>file_get_contents</code> is used if curl is not available). It uses the address set by CMSimple_XH (<code>CMSIMPLE_URL</code>).</li>
+  <li>A host challenge page, redirect or empty reply is reported as "could not be tested" instead of "reachable". The check fails only if the response contains the secret data.</li>
+  <li>The permission checks on the whole plugin folder were removed. The check tests only what the web server needs.</li>
+  <li>The system checks on the <b>Plugins &rarr; 2fa</b> page are a plain list, and the page shows the installed PHP and CMSimple_XH versions.</li>
+  <li><code>version.nfo</code> uses the extended format with a readable version and a download URL.</li>
+</ul>
 <h3>1.0.7</h3>
 <ul>
-  <li>Added <b>Check for Access Protection</b> to the Plugins menu. It checks the whole plugin folder for files that other users can write to, tests web access to the plugin folder (no directory listing), <code>data/</code>, and <code>data/twofa.php</code>, and reports file permissions and whether PHP can write to <code>data/</code>.</li>
+  <li>Added <b>Check for Access Protection</b> to the Plugins menu. It tests web access to the plugin folder (no directory listing), <code>data/</code>, and <code>data/twofa.php</code>, and checks that the web server can read the plugin files and write to <code>data/</code> and <code>twofa.php</code>.</li>
   <li>The check runs on the <b>Plugins &rarr; 2fa</b> page, which also has a <b>Run check</b> button.</li>
+  <li>The system checks on the <b>Plugins &rarr; 2fa</b> page are shown as a plain list, so they are readable on every template. The page also shows the installed PHP and CMSimple_XH versions.</li>
+  <li>A host challenge page or redirect is reported as "could not be tested" instead of "reachable". The check fails only if the response contains the secret data.</li>
+  <li>The permission checks on the whole plugin folder were removed. The check now only tests what the web server needs.</li>
 </ul>
 
 <h3>1.0.6</h3>
